@@ -104,7 +104,7 @@ describe('the slskd MCP server', () => {
   it('slskd_status reports the version and the Soulseek connection', async () => {
     const { body } = await call('slskd_status');
     assert.deepEqual(body, {
-      version: '0.26.2.65534+8ae1a1af',
+      version: '0.26.2.65534',
       soulseek: { state: 'Connected, LoggedIn', connected: true, loggedIn: true, username: 'fake-user', address: 'vps.slsknet.org:2271' },
     });
   });

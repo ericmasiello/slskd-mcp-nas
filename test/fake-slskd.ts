@@ -101,7 +101,7 @@ export async function startFakeSlskd(): Promise<FakeSlskd> {
       return json(res, 200, { address: 'vps.slsknet.org:2271', state: 'Connected, LoggedIn', username: 'fake-user', isConnected: true, isLoggedIn: true, isTransitioning: false });
     }
     if (route === 'GET /application/version') {
-      res.writeHead(200, { 'content-type': 'text/plain' }).end('0.26.2.65534+8ae1a1af');
+      res.writeHead(200, { 'content-type': 'text/plain' }).end('0.26.2.65534');
       return;
     }
     if (route === 'POST /searches') {
