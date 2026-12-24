@@ -1,0 +1,114 @@
+# Five containers. ts, auth and gateway share ts's network namespace, as in
+# skylight-mcp-nas and ixl-nas. slskd stays on the project's default network
+# (ADR 0002): the gateway reaches it at http://slskd:5030 through Docker's DNS,
+# and the NAS publishes only its peer port, TCP 50300.
+#
+# Host paths and the slskd uid:gid come from .env in this folder, written by
+# scripts/nas-setup.sh; the defaults below are the NAS's.
+services:
+  ts:
+    image: tailscale/tailscale:v1.104.4
+    # No `hostname: slskd`: the container's /etc/hosts would then map "slskd"
+    # to ts itself, and the gateway (which shares it) would miss slskd:5030.
+    # TS_HOSTNAME alone names the tailnet device.
+    env_file: ${SECRETS_DIR:-/volume1/docker/secrets/slskd}/ts.env   # TS_AUTHKEY=...
+    environment:
+      - TS_HOSTNAME=slskd
+      - TS_STATE_DIR=/var/lib/tailscale
+      - TS_SERVE_CONFIG=/config/serve.json
+      - TS_USERSPACE=true
+    volumes:
+      - ./ts-state:/var/lib/tailscale
+      - ./ts-config:/config
+    restart: unless-stopped
+
+  auth:
+    image: ghcr.io/sigbit/mcp-auth-proxy:v2.10.2
+    network_mode: service:ts
+    depends_on: [ts, gateway]
+    # proxy_token.env sends the auth proxy's own client token to the gateway
+    # (skylight-mcp-nas ADR 0003); a separate file, so proxy.env never needs
+    # re-entering.
+    env_file:
+      - ${SECRETS_DIR:-/volume1/docker/secrets/slskd}/proxy.env        # GITHUB_*, EXTERNAL_URL
+      - ${SECRETS_DIR:-/volume1/docker/secrets/slskd}/proxy_token.env  # PROXY_BEARER_TOKEN=...
+    environment:
+      - NO_AUTO_TLS=true
+      - LISTEN=:8000
+      - DATA_PATH=/data
+    volumes:
+      - ./auth-data:/data           # signing keys and OAuth state; must persist
+    # No path: the proxy appends the incoming path (Go's ProxyRequest.SetURL),
+    # so /mcp reaches the gateway as /mcp. ".../mcp" here would make it /mcp/mcp.
+    command: ["--", "http://127.0.0.1:8001"]
+    restart: unless-stopped
+
+  gateway:
+    build: .
+    network_mode: service:ts
+    depends_on: [ts, slskd]
+    # The same uid:gid as slskd, so both can read slskd_api_key (mode 400).
+    user: "${SLSKD_UID:?run scripts/nas-setup.sh}:${SLSKD_GID:?run scripts/nas-setup.sh}"
+    read_only: true
+    tmpfs: [/tmp]
+    environment:
+      - SLSKD_URL=http://slskd:5030
+    secrets: [slskd_api_key, client_token_auth_proxy]
+    restart: unless-stopped
+
+  slskd:
+    # 0.26.2.65534-8ae1a1af: upstream CI's build of the audited commit 8ae1a1af.
+    image: slskd/slskd@sha256:cfe29faba5745fcd29d3c908b9f53923182aecb33e2bc388c6f2e2417f7b9d1d
+    user: "${SLSKD_UID:?run scripts/nas-setup.sh}:${SLSKD_GID:?run scripts/nas-setup.sh}"
+    read_only: true
+    # /.net: .NET single-file extraction, which loads native libraries (SQLite)
+    # from it, so it needs exec; Docker mounts tmpfs noexec by default.
+    tmpfs: [/tmp, "/.net:exec"]
+    ports:
+      - "50300:50300/tcp"           # Soulseek peers; the router forwards TCP 50300 here
+    # slskd has no *_FILE variables: slskd-secrets.sh reads the Docker secrets
+    # into SLSKD_* and hands over to the image's own entrypoint.
+    entrypoint: ["/usr/bin/tini", "--", "/slskd-secrets.sh"]
+    command: ["./slskd"]
+    environment:
+      - SLSKD_REMOTE_CONFIGURATION=false     # no YAML writes from the UI or API
+      - SLSKD_REMOTE_FILE_MANAGEMENT=false   # no file deletes from the UI or API
+      - SLSKD_NO_HTTPS=true
+      - SLSKD_NO_VERSION_CHECK=true
+      - SLSKD_SLSK_LISTEN_PORT=50300
+      - SLSKD_USERNAME=eric                  # web login; the password is a secret
+      - SLSKD_DOWNLOADS_DIR=/downloads
+      - SLSKD_INCOMPLETE_DIR=/app/incomplete
+      - SLSKD_SHARED_DIR=/music
+      # Regular expressions on full paths, ";"-separated ($$ is a literal $):
+      # hidden files and folders (.DS_Store, ._*, .smbdelete*,
+      # .com.apple.timemachine*), DSM's @eaDir and #recycle, Windows leftovers.
+      - 'SLSKD_SHARE_FILTER=/\.;/@eaDir(/|$$);/#recycle(/|$$);/Thumbs\.db$$;/desktop\.ini$$'
+    secrets: [slsk_username, slsk_password, slskd_web_password, slskd_api_key, slskd_jwt_key]
+    volumes:
+      - ./slskd-secrets.sh:/slskd-secrets.sh:ro
+      - type: bind
+        source: ${SLSKD_APP_DIR:-./slskd-app}          # databases, logs, incomplete downloads
+        target: /app
+      - type: bind
+        source: ${SLSKD_MUSIC_DIR:-/volume1/music}     # the share
+        target: /music
+        read_only: true
+      - type: bind
+        source: ${SLSKD_DOWNLOADS_DIR:-/volume1/homes/ericmasiello/Drive/Soulseek Downloads}
+        target: /downloads
+    restart: unless-stopped
+
+secrets:
+  slsk_username:        # Eric's Soulseek account
+    file: ${SECRETS_DIR:-/volume1/docker/secrets/slskd}/slsk_username
+  slsk_password:
+    file: ${SECRETS_DIR:-/volume1/docker/secrets/slskd}/slsk_password
+  slskd_web_password:   # slskd's web UI login, user "eric"
+    file: ${SECRETS_DIR:-/volume1/docker/secrets/slskd}/slskd_web_password
+  slskd_api_key:        # read by slskd (role readwrite) and by the gateway
+    file: ${SECRETS_DIR:-/volume1/docker/secrets/slskd}/slskd_api_key
+  slskd_jwt_key:        # keeps web UI sessions valid across restarts
+    file: ${SECRETS_DIR:-/volume1/docker/secrets/slskd}/slskd_jwt_key
+  client_token_auth_proxy:   # same value as PROXY_BEARER_TOKEN in proxy_token.env
+    file: ${SECRETS_DIR:-/volume1/docker/secrets/slskd}/client_token_auth_proxy

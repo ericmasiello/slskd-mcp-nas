@@ -1,0 +1,22 @@
+# Local test override: no Tailscale, no auth proxy, dummy secrets, and slskd
+# offline from Soulseek (SLSKD_NO_CONNECT), so dummy credentials never reach
+# the real Soulseek server. scripts/smoke-test.sh sets the variables:
+#   SECRETS_DIR=<dummy secrets> SLSKD_UID=… SLSKD_GID=… SLSKD_APP_DIR=… \
+#   SLSKD_MUSIC_DIR=… SLSKD_DOWNLOADS_DIR=… \
+#   docker compose -f compose.yaml -f compose.local.yaml up --build gateway slskd
+services:
+  ts:
+    profiles: [nas-only]
+  auth:
+    profiles: [nas-only]
+  gateway:
+    network_mode: !reset null
+    depends_on: !reset [slskd]
+    environment:
+      - GATEWAY_HOST=0.0.0.0
+    ports:
+      - "127.0.0.1:8001:8001"
+  slskd:
+    ports: !reset []
+    environment:
+      - SLSKD_NO_CONNECT=true
