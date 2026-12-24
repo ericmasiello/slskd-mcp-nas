@@ -1,0 +1,14 @@
+.git
+.env
+*.env
+secrets/
+secrets.example/
+slskd-app/
+slskd-config/
+ts-state/
+auth-data/
+node_modules/
+*.md
+docs/
+scripts/
+.nvmrc
