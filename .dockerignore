@@ -11,4 +11,5 @@ node_modules/
 *.md
 docs/
 scripts/
+!scripts/drive-notify.sh
 .nvmrc

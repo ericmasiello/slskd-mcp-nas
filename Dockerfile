@@ -9,6 +9,7 @@ RUN npm ci && npm cache clean --force
 COPY tsconfig.json ./
 COPY src ./src
 COPY test ./test
+COPY scripts/drive-notify.sh ./scripts/drive-notify.sh
 RUN node_modules/.bin/tsc -p . && node --test && touch /tested
 
 FROM base AS runtime
