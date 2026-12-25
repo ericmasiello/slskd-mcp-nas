@@ -70,7 +70,7 @@ Use Node 26 (`nvm use` reads `.nvmrc`).
 ```bash
 npm ci
 npm run typecheck      # tsc 7, no emit
-npm test               # node --test: every tool, serialization, client tokens (fake slskd, no network)
+npm test               # node --test: every tool, serialization, client tokens (fake slskd, no network), drive-notify.sh's stamps
 ./scripts/smoke-test.sh
 ```
 
@@ -86,8 +86,38 @@ npm test               # node --test: every tool, serialization, client tokens (
 | The share (read-only) | `/volume1/music` | slskd `/music` |
 | Finished downloads | `/volume1/homes/ericmasiello/Drive/Soulseek Downloads` | slskd `/downloads` |
 | Tailscale state, auth proxy state | `ts-state/`, `auth-data/` in the repo folder | |
+| `drive-notify.sh`'s stamp | `drive-notify/` in the repo folder | |
 
 slskd and the gateway run as Eric's DSM user (`1026:100` today; the wizard reads it with `id`), so downloads are his files. slskd's config comes from Docker secrets through [slskd-secrets.sh](slskd-secrets.sh) into `SLSKD_*` variables (slskd has no `*_FILE` support); `slskd-app/slskd.yml` stays slskd's all-comments example, and remote configuration and remote file management are off. **Never copy the Mac's `slskd.yml` to the NAS:** it holds the credentials, and it would override the env vars. Share filters drop hidden files and folders (`.DS_Store`, `._*`, `.smbdelete*`, `.com.apple.timemachine*`), `@eaDir`, `#recycle`, `Thumbs.db` and `desktop.ini`.
+
+## Downloads sync to the Mac
+
+Finished downloads land in `/volume1/homes/ericmasiello/Drive/Soulseek Downloads`, which is in Eric's Synology Drive (My Drive), and Synology Drive Client syncs that folder to the Mac.
+
+**Drive Server ignores files slskd writes from inside its container.** It sees changes made on the NAS host itself: a file created or just touched from an SSH shell syncs within 10 to 20 seconds, but slskd's downloads never did (the Mac's sync task stayed "folder empty"; found on v0.1.0, 2026-12-25). So [scripts/drive-notify.sh](scripts/drive-notify.sh) runs **on the host** every 5 minutes and touches whatever changed in the downloads folder since its last run. That host-side touch is what Drive notices. It reads the folder from `SLSKD_DOWNLOADS_DIR` in the project's `.env` (written by the wizard) and keeps its stamp in `drive-notify/`. Each entry it touches gets the stamp's time as its mtime, so the next run leaves it alone. The first run touches everything. A new download reaches the Mac within about 5 minutes. The script prints nothing when it works, and a `drive-notify:` line plus a non-zero exit when it fails, so DSM marks the task as failed.
+
+**DSM task** (once; the script itself arrives with every deploy):
+
+1. DSM → **Control Panel → Task Scheduler → Create → Scheduled Task → User-defined script**.
+2. **General:** Task `slskd: tell Drive about downloads`, User **ericmasiello** (not root: the touched files stay his), Enabled.
+3. **Schedule:** Run on the following days **Daily**; First run time `00:00`; Frequency **Every 5 minutes**; Last run time `23:55`.
+4. **Task Settings → Run command:**
+
+   ```sh
+   bash /volume1/docker/slskd-mcp-nas/scripts/drive-notify.sh
+   ```
+
+   Optionally tick "Send run details by email" → "only when the script terminates abnormally".
+5. Select the task → **Run** once, then check the Mac.
+
+**Synology Drive Client on the Mac** (the setup that worked):
+
+1. Install [Synology Drive Client](https://www.synology.com/en-us/support/download/DS220+?version=7.2#utilities) and sign in with server **`ds220plus.tail1057f2.ts.net`**, the full tailnet name. The bare `ds220plus` is read as a QuickConnect ID.
+2. Create a **Sync Task**: on the NAS, `/home/Drive/Soulseek Downloads`; on the Mac, a local folder such as `~/Soulseek Downloads`.
+3. **Advanced → untick "Enable On-demand Sync".** In on-demand (File Provider) mode the folder showed nothing.
+4. Keep it a **two-way sync**, so moving a keeper out of the Mac folder also clears it on the NAS.
+
+Nothing in the downloads folder is shared on Soulseek; move keepers into your library.
 
 ## First-time NAS setup
 
@@ -115,7 +145,7 @@ You need: DSM 7.2+ with **Container Manager**, **Git Server** and **Synology Dri
    ```jsonc
    "mcp": { "servers": { "slskd": { "type": "remote", "url": "https://slskd.<tailnet>.ts.net/mcp" } } }
    ```
-7. **Downloads on the Mac:** install [Synology Drive Client](https://www.synology.com/en-us/support/download/DS220+?version=7.2#utilities) on the Mac, sign in to the NAS (QuickConnect or `ds220plus`), and create a sync task for `My Drive/Soulseek Downloads` to a local `~/Soulseek Downloads` (or sync all of My Drive if it already does). Finished downloads show up there; move keepers into your library. Nothing in that folder is shared on Soulseek.
+7. **Downloads on the Mac:** create the DSM task and the Synology Drive Client sync task in [Downloads sync to the Mac](#downloads-sync-to-the-mac).
 8. **Web UI:** open `https://slskd.<tailnet>.ts.net:5030` on a tailnet device and log in as `eric` with the web password.
 9. **Boot-up task:** add this project's line to the DSM `Start Docker projects` task, as [After a NAS reboot](#after-a-nas-reboot) says.
 10. **Retire the Mac's slskd** once tests 7 to 14 pass: leave `~/Sites/slskd-local` stopped.
@@ -215,7 +245,7 @@ Run `scripts/nas-setup.sh` again, replace the secret at its stage, then `scripts
 | 9 | claude.ai: `slskd_status` says connected and logged in as your Soulseek user; `slskd_shares` shows `music` with your library's file count | claude.ai |
 | 10 | **Web UI over the tailnet:** `https://slskd.<tailnet>.ts.net:5030` shows slskd's login on the laptop; times out from a phone with Tailscale off | laptop, phone |
 | 11 | **Peer port:** slskd's web UI → System shows the listen port reachable, or <https://www.yougetsignal.com/tools/open-ports/> with your public IP and 50300 → open | browser |
-| 12 | **A real download:** in claude.ai, search for something small, download one file; `slskd_downloads` shows it succeeded; it appears in `~/Soulseek Downloads` on the Mac via Synology Drive, owned by you | claude.ai, Mac |
+| 12 | **A real download:** in claude.ai, search for something small, download one file; `slskd_downloads` shows it succeeded; within about 5 minutes it appears in `~/Soulseek Downloads` on the Mac via Synology Drive (the DSM task's touch), owned by you | claude.ai, Mac |
 | 13 | OpenCode: `/mcps` lists the ten `slskd` tools over the tailnet | laptop |
 | 14 | **Bypass closed:** `curl -m 5 http://slskd:8001/healthz` and `curl -m 5 http://slskd:8000/` from the laptop → timeout | laptop |
 | 15 | **After a reboot:** the boot-up task brings `auth` and `gateway` back; test 9 passes | NAS |
