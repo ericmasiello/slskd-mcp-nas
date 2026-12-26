@@ -168,6 +168,24 @@ You need: DSM 7.2+ with **Container Manager**, **Git Server** and **Synology Dri
 
 By hand: `ssh -t ericmasiello@ds220plus 'cd /volume1/docker/slskd-mcp-nas && sudo /usr/local/bin/docker compose up -d'`.
 
+## After a Docker crash
+
+On 2026-12-25 at 20:33 Container Manager's `dockerd` (Docker 24.0.2) panicked with a nil pointer in `ProcessEvent`, after about three minutes of health checks and event forwarding timing out while the NAS was busy indexing new downloads. systemd restarted it, and with `live-restore` off the new daemon stopped every container it found running and flagged each one as manually stopped, so `restart: unless-stopped` never brought them back. All three projects were down until someone ran `docker compose up -d`. Two defences are in place:
+
+- **`live-restore` is on** (`"live-restore": true` in `/var/packages/ContainerManager/etc/dockerd.json`, added 2026-12-25 with a `.bak-20261225` copy beside it). A crashed or restarted daemon now leaves running containers running. Check it with `sudo docker info --format '{{.LiveRestoreEnabled}}'`. A Container Manager update may rewrite that file; if it prints `false` after one, add the key back and run `sudo kill -HUP $(cat /var/run/docker.pid)`.
+- **A DSM task brings projects back every 5 minutes** in case a crash happens anyway (once; DSM → **Control Panel → Task Scheduler → Create → Scheduled Task → User-defined script**):
+  1. **General:** Task `Keep Docker projects up`, User **root** (Docker's socket is root-only), Enabled.
+  2. **Schedule:** Daily; First run time `00:00`; Frequency **Every 5 minutes**; Last run time `23:55`.
+  3. **Task Settings → Run command:**
+
+     ```sh
+     cd /volume1/docker/skylight-mcp-nas && /usr/local/bin/docker compose up -d
+     cd /volume1/docker/ixl-nas && /usr/local/bin/docker compose up -d
+     cd /volume1/docker/slskd-mcp-nas && /usr/local/bin/docker compose up -d
+     ```
+
+  `up -d` skips containers that are already running, so the task does nothing when all is well. It also starts a container you stopped on purpose within 5 minutes, so to keep one of these projects down, disable the task first.
+
 ## Client tokens
 
 A client token is the secret a client sends to the gateway as `Authorization: Bearer <token>` on every `/mcp` request (skylight-mcp-nas ADR 0003). Each client has its own, as a Docker secret named `client_token_<client>`:
